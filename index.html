@@ -1,0 +1,894 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AR Science: กลางวันและกลางคืน</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Kanit:wght@300;400;600;800&family=Orbitron:wght@700&display=swap" rel="stylesheet">
+    
+    <!-- MediaPipe Face Mesh -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+
+    <style>
+        body {
+            font-family: 'Kanit', sans-serif;
+            overflow: hidden;
+            background-color: #000;
+            user-select: none;
+            touch-action: none;
+        }
+
+        .font-orbitron { font-family: 'Orbitron', sans-serif; }
+
+        /* Glassmorphism Styles */
+        .glass-panel {
+            background: rgba(255, 255, 255, 0.15);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.3);
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.3);
+        }
+
+        /* Dynamic Backgrounds */
+        #game-container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            transition: background 1s ease;
+        }
+        .bg-day { background: linear-gradient(to bottom, #4facfe 0%, #00f2fe 100%); }
+        .bg-night { background: linear-gradient(to bottom, #0f2027 0%, #203a43 50%, #2c5364 100%); }
+
+        /* Canvas Positioning */
+        canvas {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            z-index: 10;
+        }
+        #video-feed { display: none; }
+
+        /* UI Layer */
+        #ui-layer {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            z-index: 20;
+            pointer-events: none;
+        }
+        .pointer-events-auto { pointer-events: auto; }
+
+        /* Animations */
+        @keyframes float {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-10px); }
+        }
+        .animate-float { animation: float 3s ease-in-out infinite; }
+
+        @keyframes popScore {
+            0% { transform: scale(1); opacity: 1; }
+            50% { transform: scale(1.5); }
+            100% { transform: scale(1) translateY(-30px); opacity: 0; }
+        }
+        .floating-score {
+            position: absolute;
+            font-weight: 800;
+            font-size: 2rem;
+            pointer-events: none;
+            animation: popScore 1s forwards;
+            z-index: 50;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
+        }
+
+        .screen-flash {
+            position: absolute;
+            inset: 0;
+            z-index: 15;
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity 0.2s;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="game-container" class="bg-day">
+        <video id="video-feed" autoplay playsinline></video>
+        <canvas id="game-canvas"></canvas>
+        <div id="flash-overlay" class="screen-flash"></div>
+
+        <div id="ui-layer" class="flex flex-col justify-between w-full h-full p-4">
+            <!-- HUD -->
+            <div id="hud" class="hidden flex justify-between items-start transition-opacity duration-500">
+                <div class="glass-panel rounded-2xl p-3 min-w-[120px] text-center">
+                    <div class="text-xs text-white font-bold uppercase drop-shadow">Score</div>
+                    <div id="score-display" class="font-orbitron text-3xl font-black text-yellow-300 drop-shadow-md">0</div>
+                    <div id="combo-display" class="text-sm font-bold text-emerald-300 opacity-0 transition-opacity">Combo x1</div>
+                </div>
+                
+                <div class="glass-panel rounded-3xl p-3 px-6 text-center transform transition-all duration-300" id="phase-banner">
+                    <div class="text-sm text-gray-100 font-bold mb-1">ด่านที่ <span id="level-num">1</span></div>
+                    <div id="phase-text" class="text-2xl font-black text-white drop-shadow-lg animate-float">เวลากลางวัน ☀️</div>
+                    <div id="hint-text" class="text-xs text-yellow-200 mt-1">กิน: ดวงอาทิตย์, เมฆ</div>
+                </div>
+
+                <div class="glass-panel rounded-2xl p-3 min-w-[100px] text-center">
+                    <div class="text-xs text-white font-bold uppercase drop-shadow">Time</div>
+                    <div id="time-display" class="font-orbitron text-3xl font-black text-white drop-shadow-md">00</div>
+                    <div id="fps-display" class="text-[10px] text-gray-200 mt-1">FPS: 0</div>
+                </div>
+            </div>
+
+            <!-- Main Menu -->
+            <div id="main-menu" class="absolute inset-0 flex items-center justify-center pointer-events-auto bg-black/60 backdrop-blur-sm transition-opacity duration-500">
+                <div class="glass-panel rounded-3xl p-8 max-w-md w-[90%] text-center border-t border-white/40 shadow-2xl">
+                    <h1 class="text-4xl font-black mb-2 text-transparent bg-clip-text bg-gradient-to-r from-yellow-300 to-yellow-500 drop-shadow-md">
+                        Catch & Sort
+                    </h1>
+                    <h2 class="text-xl font-bold mb-6 text-white drop-shadow">อ้าปากรับวัตถุท้องฟ้า</h2>
+                    
+                    <div class="bg-black/30 rounded-xl p-4 mb-6 text-sm text-left text-white space-y-2 border border-white/20">
+                        <p class="font-bold text-center text-yellow-300 mb-2">📜 กติกาการเล่น</p>
+                        <p>☀️ <b>กลางวัน:</b> อ้าปากกิน <span class="text-yellow-300">ดวงอาทิตย์</span>, <span class="text-blue-200">เมฆ</span></p>
+                        <p>🌙 <b>กลางคืน:</b> อ้าปากกิน <span class="text-yellow-200">ดวงจันทร์</span>, <span class="text-yellow-100">ดาว</span></p>
+                        <hr class="border-white/20 my-2">
+                        <p class="text-xs text-center text-gray-300">✅ กินถูกได้คะแนน ❌ กินผิดหักคะแนน</p>
+                        <p class="text-xs text-center text-gray-400 mt-2">ขยับหน้าเพื่อเล็ง และ <b>"อ้าปากกว้างๆ"</b> เพื่อกิน (ใช้เมาส์คลิกทดแทนได้)</p>
+                    </div>
+
+                    <div id="loading-status" class="text-sm font-semibold text-yellow-300 mb-4 animate-pulse">กำลังโหลด AI และลบพื้นหลังรูปภาพ...</div>
+                    
+                    <button id="start-btn" disabled class="w-full bg-gradient-to-b from-yellow-400 to-yellow-600 hover:from-yellow-300 hover:to-yellow-500 text-black font-extrabold py-3 px-8 rounded-full shadow-[0_0_15px_rgba(253,224,71,0.5)] transform hover:scale-105 transition-all disabled:opacity-50 disabled:scale-100 disabled:cursor-not-allowed text-lg">
+                        โปรดรอสักครู่...
+                    </button>
+                </div>
+            </div>
+
+            <!-- Level Transition -->
+            <div id="transition-screen" class="hidden absolute inset-0 flex items-center justify-center pointer-events-auto bg-black/80 backdrop-blur-md z-40 transition-opacity duration-300 opacity-0">
+                <div class="text-center animate-pop">
+                    <h2 id="trans-title" class="text-5xl font-black text-white drop-shadow-[0_0_20px_rgba(255,255,255,0.8)] mb-4">ด่านต่อไป</h2>
+                    <p id="trans-subtitle" class="text-2xl text-yellow-300 font-bold">เตรียมตัว!</p>
+                </div>
+            </div>
+
+            <!-- Level Summary / Educational Content Screen -->
+            <div id="level-summary-screen" class="hidden absolute inset-0 flex items-center justify-center pointer-events-auto bg-black/90 backdrop-blur-md z-45 opacity-0 transition-opacity duration-500">
+                <div class="glass-panel rounded-3xl p-8 max-w-md w-[90%] text-center border-t border-white/40 shadow-2xl">
+                    <h2 id="summary-title" class="text-3xl font-black mb-4 text-transparent bg-clip-text bg-gradient-to-r from-yellow-300 to-yellow-500 drop-shadow-md">เกร็ดความรู้</h2>
+                    <div class="bg-black/50 rounded-xl p-6 mb-6 border border-white/20">
+                        <p id="summary-text" class="text-lg text-white leading-relaxed">รายละเอียดความรู้...</p>
+                    </div>
+                    <button id="next-level-btn" class="w-full bg-gradient-to-b from-blue-400 to-blue-600 hover:from-blue-300 hover:to-blue-500 text-white font-extrabold py-3 px-8 rounded-full shadow-[0_0_15px_rgba(59,130,246,0.5)] transform hover:scale-105 transition-all text-lg">
+                        ไปด่านต่อไป
+                    </button>
+                </div>
+            </div>
+
+            <!-- End Screen -->
+            <div id="end-screen" class="hidden absolute inset-0 flex items-center justify-center pointer-events-auto bg-black/80 backdrop-blur-md z-50 opacity-0 transition-opacity duration-500">
+                <div class="glass-panel rounded-3xl p-8 max-w-md w-[90%] text-center">
+                    <h1 class="text-4xl font-black mb-2 text-white">สรุปผลงาน</h1>
+                    <div class="flex justify-center gap-2 mb-6 text-5xl">
+                        <span id="star-1" class="opacity-30 grayscale transition-all duration-500 scale-50">⭐</span>
+                        <span id="star-2" class="opacity-30 grayscale transition-all duration-500 scale-50 delay-150">⭐</span>
+                        <span id="star-3" class="opacity-30 grayscale transition-all duration-500 scale-50 delay-300">⭐</span>
+                    </div>
+                    <div class="bg-black/40 rounded-xl p-4 mb-6 border border-white/20">
+                        <div class="flex justify-between items-center mb-2">
+                            <span class="text-gray-300">คะแนนสุทธิ</span>
+                            <span id="final-score" class="text-3xl font-black text-yellow-400">0</span>
+                        </div>
+                        <div class="flex justify-between items-center text-sm">
+                            <span class="text-gray-300">ความแม่นยำ</span>
+                            <span id="final-acc" class="font-bold text-white">0%</span>
+                        </div>
+                    </div>
+                    <button onclick="location.reload()" class="w-full bg-white text-black font-bold py-3 px-8 rounded-full hover:bg-gray-200 transition-transform hover:scale-105">
+                        เล่นอีกครั้ง
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- Game Assets & Links ---
+        const IMAGE_LINKS = {
+            cloud: "https://lh3.googleusercontent.com/d/1Xn_bMTLy-H7CkGYTcXEO8tZ7zY8wIatx",
+            moon: "https://lh3.googleusercontent.com/d/1d9BB8bEr___nd6-rFRA6kZGjvM1KppcO",
+            sun: "https://lh3.googleusercontent.com/d/1E7NG1-F_QZf4_g70oa29pK5afrU9LSUV",
+            star: "https://lh3.googleusercontent.com/d/1jcJapF0EWVG0vVAeRGfh8V2DyhDgJvVj"
+        };
+        
+        const LOADED_IMAGES = {};
+
+        // Fallback Emojis if image fails or CORS blocks processing
+        const FALLBACK_EMOJIS = {
+            cloud: '☁️', moon: '🌙', sun: '☀️', star: '⭐'
+        };
+
+        // Algorithm: Flood Fill to remove background
+        function removeBackground(sourceImage) {
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            canvas.width = sourceImage.width;
+            canvas.height = sourceImage.height;
+            ctx.drawImage(sourceImage, 0, 0);
+
+            try {
+                const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                const data = imgData.data;
+                const w = canvas.width;
+                const h = canvas.height;
+
+                // Pick background color from top-left pixel (0,0)
+                const bgR = data[0];
+                const bgG = data[1];
+                const bgB = data[2];
+
+                // Tolerance for color matching
+                const tolerance = 40;
+                
+                const matchStartColor = (idx) => {
+                    return Math.abs(data[idx] - bgR) < tolerance &&
+                           Math.abs(data[idx+1] - bgG) < tolerance &&
+                           Math.abs(data[idx+2] - bgB) < tolerance &&
+                           data[idx+3] > 0;
+                };
+
+                const stack = [[0, 0]]; // Start flood fill from top-left
+                const visited = new Uint8Array(w * h);
+
+                while (stack.length > 0) {
+                    const [x, y] = stack.pop();
+                    const vIdx = y * w + x;
+                    
+                    if (x < 0 || x >= w || y < 0 || y >= h || visited[vIdx]) continue;
+                    visited[vIdx] = 1;
+
+                    const pIdx = vIdx * 4;
+                    if (matchStartColor(pIdx)) {
+                        data[pIdx + 3] = 0; // Set Alpha to 0 (Transparent)
+                        
+                        // Push neighbors
+                        stack.push([x + 1, y]);
+                        stack.push([x - 1, y]);
+                        stack.push([x, y + 1]);
+                        stack.push([x, y - 1]);
+                    }
+                }
+                ctx.putImageData(imgData, 0, 0);
+                
+                const outputImg = new Image();
+                outputImg.src = canvas.toDataURL('image/png');
+                return outputImg;
+            } catch (err) {
+                console.warn("CORS/Canvas Error: Cannot process image pixels. Using original image.", err);
+                return sourceImage; // Return original if tainted canvas
+            }
+        }
+
+        function loadAndProcessImage(key, url) {
+            return new Promise((resolve) => {
+                const img = new Image();
+                img.crossOrigin = "Anonymous"; // Crucial for reading pixels from external URL
+                
+                img.onload = () => {
+                    const processedImg = removeBackground(img);
+                    LOADED_IMAGES[key] = processedImg;
+                    resolve(true);
+                };
+                
+                img.onerror = () => {
+                    console.warn(`Failed to load ${key}, falling back to emoji.`);
+                    resolve(false); // Let it fail silently and use fallback
+                };
+                
+                img.src = url;
+            });
+        }
+
+        // --- Game State & Configuration ---
+        const CONFIG = {
+            mouthThreshold: 25, // pixels distance between lips to trigger 'open'
+            catchRadius: 60,
+            gravity: 2,
+            spawnRate: 1200 // ms
+        };
+
+        const GAME_LEVELS = [
+            { id: 1, phase: 'day', duration: 30, targets: ['sun', 'cloud'], avoids: ['moon', 'star'], title: "เวลากลางวัน ☀️", hint: "กิน: ดวงอาทิตย์, เมฆ",
+              summaryTitle: "เกร็ดความรู้: เวลากลางวัน ☀️",
+              summaryText: "ในเวลากลางวัน ท้องฟ้าจะสว่างเพราะได้รับแสงจากดวงอาทิตย์ เราจึงมองเห็นดวงอาทิตย์และก้อนเมฆได้อย่างชัดเจน และแสงสว่างนี้ทำให้เรามองไม่เห็นดวงดาว"
+            },
+            { id: 2, phase: 'night', duration: 30, targets: ['moon', 'star'], avoids: ['sun', 'cloud'], title: "เวลากลางคืน 🌙", hint: "กิน: ดวงจันทร์, ดาว",
+              summaryTitle: "เกร็ดความรู้: เวลากลางคืน 🌙",
+              summaryText: "ในเวลากลางคืน เมื่อดวงอาทิตย์ตกลับขอบฟ้า ท้องฟ้าจะมืดลง ทำให้เราสามารถมองเห็นดวงจันทร์และดวงดาวต่างๆ ที่อยู่ไกลออกไปในอวกาศได้ชัดเจนขึ้น"
+            },
+            { id: 3, phase: 'mixed', duration: 40, title: "ปั่นป่วน! สลับไปมา 🌪️", hint: "ดูพื้นหลังให้ดี!",
+              summaryTitle: "ยอดเยี่ยมมาก! 🎉",
+              summaryText: "การสังเกตการเปลี่ยนแปลงของท้องฟ้าและสามารถแยกแยะวัตถุต่างๆ ได้อย่างรวดเร็ว เป็นทักษะที่สำคัญของนักวิทยาศาสตร์ตัวน้อย!"
+            }
+        ];
+
+        let state = {
+            status: 'init', // init, playing, transition, over
+            levelIndex: 0,
+            currentLevel: null,
+            timeRemaining: 0,
+            score: 0,
+            combo: 0,
+            totalEaten: 0,
+            correctEaten: 0,
+            
+            // Interaction
+            faceLandmarks: null,
+            mouthCenter: null,
+            isMouthOpen: false,
+            
+            // Objects
+            fallingObjects: [],
+            particles: [],
+            lastSpawnTime: 0,
+            
+            // Loop data
+            fps: 0,
+            lastTime: 0,
+            currentPhaseStr: 'day' // 'day' or 'night', tracks background for mixed level
+        };
+
+        const DOM = {
+            container: document.getElementById('game-container'),
+            video: document.getElementById('video-feed'),
+            canvas: document.getElementById('game-canvas'),
+            ctx: document.getElementById('game-canvas').getContext('2d'),
+            flashOverlay: document.getElementById('flash-overlay'),
+            
+            menu: document.getElementById('main-menu'),
+            startBtn: document.getElementById('start-btn'),
+            loadStatus: document.getElementById('loading-status'),
+            
+            hud: document.getElementById('hud'),
+            score: document.getElementById('score-display'),
+            combo: document.getElementById('combo-display'),
+            time: document.getElementById('time-display'),
+            fps: document.getElementById('fps-display'),
+            phaseBanner: document.getElementById('phase-banner'),
+            phaseText: document.getElementById('phase-text'),
+            hintText: document.getElementById('hint-text'),
+            levelNum: document.getElementById('level-num'),
+            
+            transScreen: document.getElementById('transition-screen'),
+            levelSummaryScreen: document.getElementById('level-summary-screen'),
+            summaryTitle: document.getElementById('summary-title'),
+            summaryText: document.getElementById('summary-text'),
+            nextLevelBtn: document.getElementById('next-level-btn'),
+            endScreen: document.getElementById('end-screen')
+        };
+
+        function resizeCanvas() {
+            DOM.canvas.width = window.innerWidth;
+            DOM.canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        const AudioEngine = {
+            ctx: null,
+            init: function() {
+                if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+                if (this.ctx.state === 'suspended') this.ctx.resume();
+            },
+            play: function(type) {
+                if (!this.ctx) return;
+                const now = this.ctx.currentTime;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.connect(gain);
+                gain.connect(this.ctx.destination);
+                
+                if (type === 'correct') { // Sweet high chime
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(880, now);
+                    osc.frequency.exponentialRampToValueAtTime(1760, now + 0.1);
+                    gain.gain.setValueAtTime(0.3, now);
+                    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
+                    osc.start(now); osc.stop(now + 0.3);
+                } else if (type === 'wrong') { // Low buzz
+                    osc.type = 'sawtooth';
+                    osc.frequency.setValueAtTime(150, now);
+                    osc.frequency.exponentialRampToValueAtTime(80, now + 0.3);
+                    gain.gain.setValueAtTime(0.3, now);
+                    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.4);
+                    osc.start(now); osc.stop(now + 0.4);
+                } else if (type === 'pop') { // Bubble pop
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(400, now);
+                    osc.frequency.exponentialRampToValueAtTime(600, now + 0.05);
+                    gain.gain.setValueAtTime(0.4, now);
+                    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
+                    osc.start(now); osc.stop(now + 0.1);
+                }
+            }
+        };
+
+        class Particle {
+            constructor(x, y, color) {
+                this.x = x; this.y = y; this.color = color;
+                this.size = Math.random() * 6 + 3;
+                const angle = Math.random() * Math.PI * 2;
+                const speed = Math.random() * 8 + 2;
+                this.vx = Math.cos(angle) * speed;
+                this.vy = Math.sin(angle) * speed;
+                this.life = 1.0;
+                this.decay = Math.random() * 0.03 + 0.02;
+                this.gravity = 0.2;
+            }
+            update() {
+                this.x += this.vx; this.y += this.vy;
+                this.vy += this.gravity;
+                this.life -= this.decay;
+                this.size *= 0.95;
+            }
+            draw(ctx) {
+                ctx.save();
+                ctx.globalAlpha = Math.max(0, this.life);
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size, 0, Math.PI*2);
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        function createExplosion(x, y, colorCode, count=20) {
+            for(let i=0; i<count; i++) state.particles.push(new Particle(x, y, colorCode));
+        }
+
+        function spawnFloatingText(text, x, y, colorClass) {
+            const el = document.createElement('div');
+            el.className = `floating-score ${colorClass}`;
+            el.style.left = `${x}px`;
+            el.style.top = `${y}px`;
+            el.innerText = text;
+            DOM.hud.appendChild(el);
+            setTimeout(() => el.remove(), 1000);
+        }
+
+        function flashScreen(isCorrect) {
+            DOM.flashOverlay.style.background = isCorrect 
+                ? 'radial-gradient(circle, rgba(16,185,129,0.3) 0%, transparent 70%)'
+                : 'radial-gradient(circle, rgba(239,68,68,0.4) 0%, transparent 70%)';
+            DOM.flashOverlay.style.opacity = '1';
+            setTimeout(() => DOM.flashOverlay.style.opacity = '0', 200);
+        }
+
+        class FallingObject {
+            constructor(type, canvasWidth) {
+                this.type = type; // 'sun', 'moon', 'cloud', 'star'
+                this.size = 80; // Render size
+                this.radius = 40; // Collision size
+                this.x = Math.random() * (canvasWidth - this.size*2) + this.size;
+                this.y = -this.size;
+                this.vy = CONFIG.gravity + (Math.random() * 2);
+                this.wobbleOffset = Math.random() * Math.PI * 2;
+                this.isCaught = false;
+            }
+
+            update() {
+                this.y += this.vy;
+                // Add slight wobble
+                this.x += Math.sin(this.y * 0.02 + this.wobbleOffset) * 1.5;
+            }
+
+            draw(ctx) {
+                if (this.isCaught) return;
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                
+                // Draw Image or Fallback Emoji
+                if (LOADED_IMAGES[this.type] && LOADED_IMAGES[this.type].complete) {
+                    ctx.drawImage(LOADED_IMAGES[this.type], -this.size/2, -this.size/2, this.size, this.size);
+                } else {
+                    ctx.font = `${this.size * 0.8}px Arial`;
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(FALLBACK_EMOJIS[this.type], 0, 0);
+                }
+                
+                ctx.restore();
+            }
+        }
+
+        function spawnObject() {
+            if (state.status !== 'playing') return;
+            
+            let pool = [];
+            // Determine pool based on current background phase
+            if (state.currentPhaseStr === 'day') {
+                pool = ['sun', 'cloud', 'moon', 'star']; // All objects can spawn to trick player
+            } else {
+                pool = ['moon', 'star', 'sun', 'cloud'];
+            }
+            
+            // Randomly select, slightly weighting towards targets
+            const type = pool[Math.floor(Math.random() * pool.length)];
+            state.fallingObjects.push(new FallingObject(type, DOM.canvas.width));
+        }
+
+        function changePhaseUI(phaseStr) {
+            state.currentPhaseStr = phaseStr;
+            if (phaseStr === 'day') {
+                DOM.container.className = 'bg-day';
+                DOM.phaseBanner.style.background = 'rgba(255, 255, 255, 0.2)';
+                DOM.phaseText.innerText = "เวลากลางวัน ☀️";
+                DOM.phaseText.className = "text-2xl font-black text-yellow-300 drop-shadow-md animate-float";
+                DOM.hintText.innerText = "อ้าปากกิน: ดวงอาทิตย์, เมฆ";
+            } else {
+                DOM.container.className = 'bg-night';
+                DOM.phaseBanner.style.background = 'rgba(0, 0, 0, 0.4)';
+                DOM.phaseText.innerText = "เวลากลางคืน 🌙";
+                DOM.phaseText.className = "text-2xl font-black text-blue-300 drop-shadow-md animate-float";
+                DOM.hintText.innerText = "อ้าปากกิน: ดวงจันทร์, ดาว";
+            }
+        }
+
+        function processCatch(obj) {
+            if (obj.isCaught) return;
+            obj.isCaught = true;
+            state.totalEaten++;
+
+            // Evaluate if correct based on CURRENT phase string
+            let isTarget = false;
+            if (state.currentPhaseStr === 'day' && (obj.type === 'sun' || obj.type === 'cloud')) isTarget = true;
+            if (state.currentPhaseStr === 'night' && (obj.type === 'moon' || obj.type === 'star')) isTarget = true;
+
+            if (isTarget) {
+                AudioEngine.play('correct');
+                state.combo++;
+                state.correctEaten++;
+                let points = 100 * (state.combo >= 3 ? 2 : 1);
+                state.score += points;
+                flashScreen(true);
+                createExplosion(obj.x, obj.y, '#fef08a', 30);
+                spawnFloatingText(`+${points}`, obj.x, obj.y, 'text-green-400');
+            } else {
+                AudioEngine.play('wrong');
+                state.combo = 0;
+                state.score = Math.max(0, state.score - 50);
+                flashScreen(false);
+                createExplosion(obj.x, obj.y, '#ef4444', 30);
+                spawnFloatingText(`-50`, obj.x, obj.y, 'text-red-500');
+            }
+            updateHUD();
+        }
+
+        function updateHUD() {
+            DOM.score.innerText = state.score;
+            if (state.combo >= 2) {
+                DOM.combo.innerText = `🔥 Combo x${state.combo}`;
+                DOM.combo.style.opacity = '1';
+                DOM.combo.classList.remove('animate-pop');
+                void DOM.combo.offsetWidth;
+                DOM.combo.classList.add('animate-pop');
+            } else {
+                DOM.combo.style.opacity = '0';
+            }
+        }
+
+        function startLevel(index) {
+            if (index >= GAME_LEVELS.length) {
+                endGame();
+                return;
+            }
+            
+            const lvl = GAME_LEVELS[index];
+            state.levelIndex = index;
+            state.currentLevel = lvl;
+            state.timeRemaining = lvl.duration;
+            state.fallingObjects = [];
+            state.particles = [];
+            
+            DOM.levelNum.innerText = lvl.id;
+            changePhaseUI(lvl.phase === 'mixed' ? 'day' : lvl.phase);
+
+            // Show Transition Screen
+            DOM.transScreen.classList.remove('hidden');
+            DOM.transScreen.style.opacity = '1';
+            DOM.hud.classList.add('hidden');
+            document.getElementById('trans-title').innerText = `ด่านที่ ${lvl.id}`;
+            document.getElementById('trans-subtitle').innerText = lvl.title;
+            
+            setTimeout(() => {
+                DOM.transScreen.style.opacity = '0';
+                setTimeout(() => {
+                    DOM.transScreen.classList.add('hidden');
+                    DOM.hud.classList.remove('hidden');
+                    DOM.hud.style.opacity = '1';
+                    
+                    state.status = 'playing';
+                    updateHUD();
+                    DOM.time.innerText = state.timeRemaining;
+                    
+                    if(window.gameTimer) clearInterval(window.gameTimer);
+                    window.gameTimer = setInterval(tickTime, 1000);
+                }, 300);
+            }, 2500);
+        }
+
+        function tickTime() {
+            if (state.status !== 'playing') return;
+            state.timeRemaining--;
+            DOM.time.innerText = state.timeRemaining.toString().padStart(2, '0');
+            
+            // Mixed Level Logic: Swap background every 7 seconds
+            if (state.currentLevel.phase === 'mixed') {
+                if (state.timeRemaining % 7 === 0) {
+                    changePhaseUI(state.currentPhaseStr === 'day' ? 'night' : 'day');
+                }
+            }
+
+            if (state.timeRemaining <= 0) {
+                state.status = 'transition';
+                clearInterval(window.gameTimer);
+                showLevelSummary();
+            }
+        }
+
+        function showLevelSummary() {
+            const lvl = state.currentLevel;
+            
+            DOM.hud.classList.add('hidden'); // ซ่อน UI หลักชั่วคราว
+            
+            // ใส่เนื้อหาเกร็ดความรู้ตามด่านที่เพิ่งเล่นจบ
+            DOM.summaryTitle.innerText = lvl.summaryTitle;
+            DOM.summaryText.innerText = lvl.summaryText;
+            
+            // เปลี่ยนข้อความปุ่มถ้าเป็นด่านสุดท้าย
+            if (state.levelIndex >= GAME_LEVELS.length - 1) {
+                DOM.nextLevelBtn.innerText = "ดูผลคะแนนรวม";
+            } else {
+                DOM.nextLevelBtn.innerText = "ไปด่านต่อไป";
+            }
+            
+            // แสดงหน้าจอสรุปด่าน
+            DOM.levelSummaryScreen.classList.remove('hidden');
+            void DOM.levelSummaryScreen.offsetWidth; // บังคับให้บราวเซอร์รีเฟรชก่อนทำ Transition
+            DOM.levelSummaryScreen.classList.remove('opacity-0');
+        }
+
+        DOM.nextLevelBtn.addEventListener('click', () => {
+            AudioEngine.play('pop');
+            DOM.levelSummaryScreen.classList.add('opacity-0');
+            
+            setTimeout(() => {
+                DOM.levelSummaryScreen.classList.add('hidden');
+                // ไปด่านต่อไป หรือตัดไปหน้าจบเกม
+                if (state.levelIndex >= GAME_LEVELS.length - 1) {
+                    endGame();
+                } else {
+                    startLevel(state.levelIndex + 1);
+                }
+            }, 500);
+        });
+
+        const faceMesh = new FaceMesh({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`});
+        faceMesh.setOptions({ maxNumFaces: 1, refineLandmarks: true, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+        
+        faceMesh.onResults((results) => {
+            if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
+                state.faceLandmarks = results.multiFaceLandmarks[0];
+                
+                // Get Lips Points (Point 13 inner upper, Point 14 inner lower)
+                const upperLip = state.faceLandmarks[13];
+                const lowerLip = state.faceLandmarks[14];
+                
+                // Canvas mapping (Mirror correction: 1 - x)
+                const ux = (1 - upperLip.x) * DOM.canvas.width;
+                const uy = upperLip.y * DOM.canvas.height;
+                const lx = (1 - lowerLip.x) * DOM.canvas.width;
+                const ly = lowerLip.y * DOM.canvas.height;
+                
+                state.mouthCenter = { x: (ux + lx) / 2, y: (uy + ly) / 2 };
+                
+                // Math.sqrt for accurate distance
+                const dx = ux - lx;
+                const dy = uy - ly;
+                const mouthDist = Math.sqrt(dx*dx + dy*dy);
+                
+                state.isMouthOpen = mouthDist > CONFIG.mouthThreshold;
+            } else {
+                state.faceLandmarks = null;
+                state.mouthCenter = null;
+                state.isMouthOpen = false;
+            }
+        });
+
+        const camera = new Camera(DOM.video, {
+            onFrame: async () => { await faceMesh.send({image: DOM.video}); },
+            width: 1280, height: 720, facingMode: "user"
+        });
+
+        function gameLoop(timestamp) {
+            // FPS calculation
+            const dt = timestamp - state.lastTime;
+            state.lastTime = timestamp;
+            if(dt > 0) state.fps = Math.round(1000 / dt);
+            if(Math.floor(timestamp / 100) % 10 === 0) DOM.fps.innerText = `FPS: ${state.fps}`;
+
+            const ctx = DOM.ctx;
+            ctx.clearRect(0, 0, DOM.canvas.width, DOM.canvas.height);
+
+            // 1. Draw Video (Mirrored, faded background)
+            if (DOM.video.readyState >= 2) {
+                ctx.save();
+                ctx.translate(DOM.canvas.width, 0);
+                ctx.scale(-1, 1);
+                
+                // Object-fit cover math
+                const vRatio = DOM.canvas.width / DOM.video.videoWidth;
+                const hRatio = DOM.canvas.height / DOM.video.videoHeight;
+                const ratio = Math.max(vRatio, hRatio);
+                const cw = DOM.video.videoWidth * ratio;
+                const ch = DOM.video.videoHeight * ratio;
+                const cx = (DOM.canvas.width - cw) / 2;
+                const cy = (DOM.canvas.height - ch) / 2;
+                
+                ctx.globalAlpha = 0.3; // Make camera feed subtle
+                ctx.drawImage(DOM.video, 0, 0, DOM.video.videoWidth, DOM.video.videoHeight, cx, cy, cw, ch);
+                ctx.restore();
+            }
+
+            if (state.status === 'playing') {
+                // Spawning
+                if (timestamp - state.lastSpawnTime > CONFIG.spawnRate) {
+                    spawnObject();
+                    state.lastSpawnTime = timestamp;
+                }
+
+                // Update & Draw Objects
+                for (let i = state.fallingObjects.length - 1; i >= 0; i--) {
+                    let obj = state.fallingObjects[i];
+                    obj.update();
+                    obj.draw(ctx);
+
+                    // Collision detection with mouth
+                    if (state.mouthCenter && state.isMouthOpen && !obj.isCaught) {
+                        const distToMouth = Math.sqrt(Math.pow(state.mouthCenter.x - obj.x, 2) + Math.pow(state.mouthCenter.y - obj.y, 2));
+                        if (distToMouth < CONFIG.catchRadius + obj.radius) {
+                            processCatch(obj);
+                        }
+                    }
+
+                    // Remove if off screen or caught
+                    if (obj.y > DOM.canvas.height + 100 || obj.isCaught) {
+                        state.fallingObjects.splice(i, 1);
+                    }
+                }
+
+                // Draw Mouth UI
+                if (state.mouthCenter) {
+                    ctx.save();
+                    ctx.beginPath();
+                    ctx.arc(state.mouthCenter.x, state.mouthCenter.y, CONFIG.catchRadius, 0, Math.PI * 2);
+                    ctx.lineWidth = 4;
+                    ctx.setLineDash([10, 10]);
+                    
+                    if (state.isMouthOpen) {
+                        ctx.strokeStyle = '#22c55e'; // Green when open
+                        ctx.shadowColor = '#22c55e';
+                        ctx.shadowBlur = 10;
+                    } else {
+                        ctx.strokeStyle = 'rgba(255,255,255,0.5)'; // White transparent when closed
+                        ctx.shadowBlur = 0;
+                    }
+                    ctx.stroke();
+                    ctx.restore();
+                }
+            }
+
+            // Particles
+            for (let i = state.particles.length - 1; i >= 0; i--) {
+                let p = state.particles[i];
+                p.update();
+                p.draw(ctx);
+                if (p.life <= 0) state.particles.splice(i, 1);
+            }
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        async function initGame() {
+            // Preload and process images
+            const promises = Object.entries(IMAGE_LINKS).map(([key, url]) => loadAndProcessImage(key, url));
+            await Promise.all(promises);
+            console.log("Images loaded and backgrounds processed.");
+            
+            // Start Camera
+            camera.start().then(() => {
+                DOM.loadStatus.innerText = "✅ ระบบพร้อมใช้งาน!";
+                DOM.loadStatus.classList.replace('text-yellow-300', 'text-green-400');
+                DOM.loadStatus.classList.remove('animate-pulse');
+                DOM.startBtn.innerText = "เริ่มเกม (PLAY)";
+                DOM.startBtn.disabled = false;
+            }).catch(err => {
+                console.error(err);
+                DOM.loadStatus.innerText = "⚠️ ไม่พบกล้อง (ใช้คลิก/สัมผัสเล่นแทน)";
+                DOM.loadStatus.classList.replace('text-yellow-300', 'text-red-400');
+                DOM.loadStatus.classList.remove('animate-pulse');
+                DOM.startBtn.innerText = "เริ่มเกมแบบไม่ใช้กล้อง";
+                DOM.startBtn.disabled = false;
+            });
+        }
+
+        DOM.startBtn.addEventListener('click', () => {
+            AudioEngine.init();
+            DOM.menu.classList.add('opacity-0');
+            setTimeout(() => {
+                DOM.menu.classList.add('hidden');
+                requestAnimationFrame(gameLoop);
+                startLevel(0);
+            }, 500);
+        });
+
+        // Fallback: Click to catch
+        DOM.canvas.addEventListener('pointerdown', (e) => {
+            if (state.status !== 'playing') return;
+            AudioEngine.init();
+            const clickX = e.clientX;
+            const clickY = e.clientY;
+            
+            // Draw click feedback
+            createExplosion(clickX, clickY, '#ffffff', 10);
+            
+            for (let obj of state.fallingObjects) {
+                if (!obj.isCaught) {
+                    const dist = Math.sqrt(Math.pow(clickX - obj.x, 2) + Math.pow(clickY - obj.y, 2));
+                    if (dist < obj.radius + 30) {
+                        processCatch(obj);
+                        break; // Catch only one per click
+                    }
+                }
+            }
+        });
+
+        function endGame() {
+            state.status = 'over';
+            DOM.hud.classList.add('opacity-0');
+            
+            setTimeout(() => {
+                DOM.hud.classList.add('hidden');
+                DOM.endScreen.classList.remove('hidden');
+                
+                // Force a reflow before fading in
+                void DOM.endScreen.offsetWidth;
+                DOM.endScreen.classList.remove('opacity-0');
+                
+                const accuracy = state.totalEaten === 0 ? 0 : Math.round((state.correctEaten / state.totalEaten) * 100);
+                document.getElementById('final-score').innerText = state.score.toLocaleString();
+                document.getElementById('final-acc').innerText = `${accuracy}%`;
+                
+                let stars = 0;
+                if (accuracy >= 50) stars = 1;
+                if (accuracy >= 75) stars = 2;
+                if (accuracy >= 90) stars = 3;
+
+                setTimeout(() => { if(stars >= 1) { document.getElementById('star-1').classList.remove('opacity-30', 'grayscale', 'scale-50'); AudioEngine.play('pop'); } }, 500);
+                setTimeout(() => { if(stars >= 2) { document.getElementById('star-2').classList.remove('opacity-30', 'grayscale', 'scale-50'); AudioEngine.play('pop'); } }, 1000);
+                setTimeout(() => { if(stars >= 3) { document.getElementById('star-3').classList.remove('opacity-30', 'grayscale', 'scale-50'); AudioEngine.play('pop'); } }, 1500);
+            }, 500);
+        }
+
+        // Start initialization
+        initGame();
+
+    </script>
+</body>
+</html>
